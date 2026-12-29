@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.pyc
+*.pt
+*.pth
+*.ckpt
+*.log
+HPatches/
+data/
+datasets/
+*.ppm
+*.jpg
+*.jpeg
+*.png
+.vscode/
+.idea/
