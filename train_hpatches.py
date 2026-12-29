@@ -55,22 +55,23 @@ def homography_consistency(score1, score2, H, size):
     return (F.smooth_l1_loss(warped * valid, s2 * valid, reduction='sum') / valid.sum().clamp_min(1.0))
 
 def main():
-    ap = argparse.ArgumentParser(); ap.add_argument('--data', required=True); ap.add_argument('--epochs', type=int, default=10); ap.add_argument('--size', type=int, default=256); ap.add_argument('--batch', type=int, default=2); ap.add_argument('--out', default='dtcwt_hpatches_v22.pt'); ap.add_argument('--temperature', type=float, default=0.07); ap.add_argument('--desc-points', type=int, default=512); ap.add_argument('--pseudo-points', type=int, default=256); ap.add_argument('--geom-weight', type=float, default=0.5); ap.add_argument('--sparse-weight', type=float, default=0.02); ap.add_argument('--peak-weight', type=float, default=0.05)
+    ap = argparse.ArgumentParser(); ap.add_argument('--data', required=True); ap.add_argument('--epochs', type=int, default=10); ap.add_argument('--size', type=int, default=256); ap.add_argument('--batch', type=int, default=2); ap.add_argument('--out', default='dtcwt_hpatches_v22.pt'); ap.add_argument('--temperature', type=float, default=0.07); ap.add_argument('--desc-points', type=int, default=512); ap.add_argument('--pseudo-points', type=int, default=256); ap.add_argument('--geom-weight', type=float, default=0.25); ap.add_argument('--sparse-weight', type=float, default=0.02); ap.add_argument('--peak-weight', type=float, default=0.05); ap.add_argument('--competition-weight', type=float, default=0.1); ap.add_argument('--dnms-weight', type=float, default=0.1); ap.add_argument('--dnms-temperature', type=float, default=0.1)
     a = ap.parse_args(); dev = 'cuda' if torch.cuda.is_available() else 'cpu'; ds = HPatchesPairs(a.data, a.size); dl = DataLoader(ds, a.batch, shuffle=True, num_workers=0, pin_memory=(dev == 'cuda')); net = DTCWTFeatureNet().to(dev); opt = torch.optim.AdamW(net.parameters(), lr=2e-4, weight_decay=1e-4); all_points = grid_points(a.size, dev)
     for ep in range(a.epochs):
         total = 0.; net.train()
         for batch in dl:
-            x, y, H = batch['image1'].to(dev), batch['image2'].to(dev), batch['H'].to(dev); o1, o2 = net(x), net(y); _, _, hh, ww = o1['score'].shape; loss = 0.; sparse_total = 0.; peak_total = 0.
+            x, y, H = batch['image1'].to(dev), batch['image2'].to(dev), batch['H'].to(dev); o1, o2 = net(x), net(y); _, _, hh, ww = o1['score'].shape; loss = 0.; sparse_total = 0.; peak_total = 0.; comp_total = 0.; dnms_total = 0.
             for n in range(x.shape[0]):
-                loss += balanced_detector_loss(o1['score'][n:n+1], energy_heatmap(o1['orientation_energy'][n:n+1], hh, ww, a.pseudo_points)); loss += balanced_detector_loss(o2['score'][n:n+1], energy_heatmap(o2['orientation_energy'][n:n+1], hh, ww, a.pseudo_points))
+                t1 = energy_heatmap(o1['orientation_energy'][n:n+1], hh, ww, a.pseudo_points); t2 = energy_heatmap(o2['orientation_energy'][n:n+1], hh, ww, a.pseudo_points); loss += balanced_detector_loss(o1['score'][n:n+1], t1); loss += balanced_detector_loss(o2['score'][n:n+1], t2); comp_total += local_competition_loss(o1['score'][n:n+1], t1) + local_competition_loss(o2['score'][n:n+1], t2); dn1 = differentiable_nms(o1['score'][n:n+1], a.dnms_temperature); dn2 = differentiable_nms(o2['score'][n:n+1], a.dnms_temperature); dnms_total += (o1['score'][n:n+1] - dn1).abs().mean() + (o2['score'][n:n+1] - dn2).abs().mean()
                 sp1, pk1 = response_regularization(o1['score'][n:n+1]); sp2, pk2 = response_regularization(o2['score'][n:n+1]); sparse_total += sp1 + sp2; peak_total += pk1 + pk2
                 p = all_points; q = warp(p, H[n]); valid = ((q[:, 0] >= 0) & (q[:, 0] < a.size) & (q[:, 1] >= 0) & (q[:, 1] < a.size)); ids = torch.where(valid)[0]
                 if ids.numel() > a.desc_points: ids = ids[torch.randperm(ids.numel(), device=dev)[:a.desc_points]]
                 if ids.numel() >= 2: loss += 0.2 * info_nce(sample_desc(o1['desc'][n:n+1], p[ids], a.size), sample_desc(o2['desc'][n:n+1], q[ids], a.size), a.temperature)
-            loss = loss / x.shape[0] + a.geom_weight * homography_consistency(o1['score'], o2['score'], H, a.size) + a.sparse_weight * sparse_total / x.shape[0] + a.peak_weight * peak_total / x.shape[0]; opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 5.); opt.step(); total += float(loss.detach())
+            loss = loss / x.shape[0] + a.geom_weight * homography_consistency(differentiable_nms(o1['score'], a.dnms_temperature), differentiable_nms(o2['score'], a.dnms_temperature), H, a.size) + a.sparse_weight * sparse_total / x.shape[0] + a.peak_weight * peak_total / x.shape[0] + a.competition_weight * comp_total / x.shape[0] + a.dnms_weight * dnms_total / x.shape[0]; opt.zero_grad(set_to_none=True); loss.backward(); torch.nn.utils.clip_grad_norm_(net.parameters(), 5.); opt.step(); total += float(loss.detach())
         print(f'epoch {ep+1}/{a.epochs} loss={total / len(dl):.4f}')
     torch.save({'model': net.state_dict(), 'config': vars(a)}, a.out); print('saved', a.out)
 if __name__ == '__main__': main()
+
 
 
 
